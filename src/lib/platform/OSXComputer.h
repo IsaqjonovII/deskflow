@@ -120,6 +120,11 @@ private:
   bool onMouseButton(bool pressed, uint16_t macButton);
   bool onMouseWheel(int32_t xDelta, int32_t yDelta) const;
 
+  // trackpad pinch while off-computer: forwarded as Ctrl + wheel, which is how
+  // Windows precision touchpads report pinch-to-zoom to applications.
+  void onMagnify(CGEventRef event);
+  void releasePinchControl();
+
   void constructMouseButtonEventMap();
 
   bool onKey(CGEventRef event);
@@ -223,6 +228,10 @@ private:
 
   // true if mouse has entered the screen
   bool m_isOnComputer;
+
+  // pinch forwarding state (event tap thread only)
+  bool m_pinchControlHeld = false;
+  double m_pinchWheelRemainder = 0.0;
 
   // the display
   CGDirectDisplayID m_displayID;

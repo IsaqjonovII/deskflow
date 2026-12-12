@@ -1056,6 +1056,57 @@ bool OSXComputer::onMouseWheel(int32_t xDelta, int32_t yDelta) const
   return true;
 }
 
+void OSXComputer::onMagnify(CGEventRef event)
+{
+  // wheel units (120 = one notch) per 1.0 of trackpad magnification
+  static constexpr double kPinchWheelScale = 480.0;
+
+  double magnification = 0.0;
+  NSEventPhase phase = NSEventPhaseNone;
+  @autoreleasepool {
+    // pinch arrives as a gesture CGEvent; only AppKit decodes its magnify subtype
+    NSEvent *nsEvent = [NSEvent eventWithCGEvent:event];
+    if (nsEvent == nil || nsEvent.type != NSEventTypeMagnify) {
+      return;
+    }
+    magnification = nsEvent.magnification;
+    phase = nsEvent.phase;
+  }
+
+  if ((phase & NSEventPhaseBegan) != 0) {
+    m_pinchWheelRemainder = 0.0;
+  }
+
+  m_pinchWheelRemainder += magnification * kPinchWheelScale;
+  const auto delta = static_cast<int32_t>(m_pinchWheelRemainder);
+  if (delta != 0) {
+    m_pinchWheelRemainder -= delta;
+
+    // hold Ctrl for the whole gesture (not per step), unless the user already holds it
+    if (!m_pinchControlHeld && (getActiveModifiers() & KeyModifierControl) == 0) {
+      const KeyModifierMask mask = getActiveModifiers();
+      m_keyState->handleModifierKeys(getEventTarget(), mask, mask | KeyModifierControl);
+      m_pinchControlHeld = true;
+    }
+    LOG_DEBUG("pinch: magnification=%+.4f wheel=%+d", magnification, delta);
+    onMouseWheel(0, delta);
+  }
+
+  if ((phase & (NSEventPhaseEnded | NSEventPhaseCancelled)) != 0) {
+    releasePinchControl();
+  }
+}
+
+void OSXComputer::releasePinchControl()
+{
+  if (!m_pinchControlHeld) {
+    return;
+  }
+  m_pinchControlHeld = false;
+  const KeyModifierMask mask = getActiveModifiers();
+  m_keyState->handleModifierKeys(getEventTarget(), mask, mask & ~KeyModifierControl);
+}
+
 void OSXComputer::displayReconfigurationCallback(
     CGDirectDisplayID displayID, CGDisplayChangeSummaryFlags flags, void *inUserData
 )
@@ -1680,6 +1731,11 @@ CGEventRef OSXComputer::handleCGInputEvent(CGEventTapProxy proxy, CGEventType ty
 {
   OSXComputer *computer = (OSXComputer *)refcon;
 
+  // never leave a pinch's synthetic Ctrl held once the cursor is back on this computer
+  if (computer->m_isOnComputer) {
+    computer->releasePinchControl();
+  }
+
   switch (type) {
   case kCGEventLeftMouseDown:
   case kCGEventRightMouseDown:
@@ -1723,6 +1779,13 @@ CGEventRef OSXComputer::handleCGInputEvent(CGEventTapProxy proxy, CGEventType ty
   case NX_NULLEVENT:
     break;
   default:
+    if (type == static_cast<CGEventType>(NSEventTypeGesture) || type == static_cast<CGEventType>(NSEventTypeMagnify)) {
+      // on-computer, gestures pass through untouched (see return below)
+      if (!computer->m_isOnComputer) {
+        computer->onMagnify(event);
+      }
+      break;
+    }
     if (type == NX_SYSDEFINED) {
       if (isMediaKeyEvent(event)) {
         LOG_VERBOSE("detected media key event");
