@@ -67,6 +67,24 @@ static inline bool needsEventNumber()
   return NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27;
 }
 
+// trackpad gesture event types (AppKit values; the event tap reports them as CGEventType)
+static inline bool isGestureEvent(CGEventType type)
+{
+  switch (static_cast<NSEventType>(type)) {
+  case NSEventTypeGesture:
+  case NSEventTypeMagnify:
+  case NSEventTypeSwipe:
+  case NSEventTypeRotate:
+  case NSEventTypeBeginGesture:
+  case NSEventTypeEndGesture:
+  case NSEventTypeSmartMagnify:
+  case NSEventTypePressure:
+    return true;
+  default:
+    return false;
+  }
+}
+
 int getSecureInputEventPID();
 std::string getProcessName(int pid);
 
@@ -1082,8 +1100,10 @@ void OSXComputer::onMagnify(CGEventRef event)
   if (delta != 0) {
     m_pinchWheelRemainder -= delta;
 
-    // hold Ctrl for the whole gesture (not per step), unless the user already holds it
-    if (!m_pinchControlHeld && (getActiveModifiers() & KeyModifierControl) == 0) {
+    // hold Ctrl for the gesture (not per step) unless Ctrl is already down. checked every
+    // step: handleCGInputEvent drops the synthetic Ctrl before any non-gesture input, and
+    // the user may release a physical Ctrl mid-pinch.
+    if ((getActiveModifiers() & KeyModifierControl) == 0) {
       const KeyModifierMask mask = getActiveModifiers();
       m_keyState->handleModifierKeys(getEventTarget(), mask, mask | KeyModifierControl);
       m_pinchControlHeld = true;
@@ -1731,8 +1751,10 @@ CGEventRef OSXComputer::handleCGInputEvent(CGEventTapProxy proxy, CGEventType ty
 {
   OSXComputer *computer = (OSXComputer *)refcon;
 
-  // never leave a pinch's synthetic Ctrl held once the cursor is back on this computer
-  if (computer->m_isOnComputer) {
+  // a pinch's synthetic Ctrl lives only inside the gesture: drop it before any other input
+  // (keys, modifier changes, buttons, scroll, hotkey switches, tap re-enable) and once the
+  // cursor is back here, so it can neither leak into that input nor stay stuck down.
+  if (computer->m_isOnComputer || !(isGestureEvent(type) || type == kCGEventMouseMoved)) {
     computer->releasePinchControl();
   }
 
