@@ -758,6 +758,23 @@ void OSXComputer::enable()
       });
       dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
       dispatch_release(sem);
+
+      if (m_isPrimary) {
+        // swipes are recognized on a MultitouchSupport thread; act on them on the
+        // event tap thread, where all other input-to-client handling happens
+        std::lock_guard lock(m_trackpadGesturesMutex);
+        m_trackpadGestures = std::make_unique<OSXTrackpadGestures>([this](TrackpadSwipe swipe) {
+          CFRunLoopRef runLoop = m_eventTapRunLoop;
+          if (runLoop == nullptr) {
+            return;
+          }
+          CFRunLoopPerformBlock(runLoop, kCFRunLoopDefaultMode, ^{
+            onTrackpadSwipe(swipe);
+          });
+          CFRunLoopWakeUp(runLoop);
+        });
+        m_trackpadGestures->start();
+      }
     } else {
       LOG_ERR("failed to create a CFRunLoopSourceRef for the quartz event tap");
     }
@@ -771,6 +788,12 @@ void OSXComputer::disable()
   showCursor();
 
   // FIXME -- stop watching jump zones, stop capturing input
+
+  // before the tap thread goes away, as swipes are dispatched to it
+  {
+    std::lock_guard lock(m_trackpadGesturesMutex);
+    m_trackpadGestures.reset();
+  }
 
   if (m_eventTapRunLoop) {
     CFRunLoopStop(m_eventTapRunLoop);
@@ -1125,6 +1148,51 @@ void OSXComputer::releasePinchControl()
   m_pinchControlHeld = false;
   const KeyModifierMask mask = getActiveModifiers();
   m_keyState->handleModifierKeys(getEventTarget(), mask, mask & ~KeyModifierControl);
+}
+
+void OSXComputer::onTrackpadSwipe(TrackpadSwipe swipe)
+{
+  // on this computer macOS handles its own gestures
+  if (m_isOnComputer) {
+    return;
+  }
+
+  switch (swipe) {
+  case TrackpadSwipe::Back:
+    LOG_DEBUG("trackpad swipe: back");
+    sendShortcutToClient(KeyModifierAlt, kKeyLeft, kVK_LeftArrow);
+    break;
+  case TrackpadSwipe::Forward:
+    LOG_DEBUG("trackpad swipe: forward");
+    sendShortcutToClient(KeyModifierAlt, kKeyRight, kVK_RightArrow);
+    break;
+  case TrackpadSwipe::DesktopNext:
+    LOG_DEBUG("trackpad swipe: next desktop");
+    sendShortcutToClient(KeyModifierSuper | KeyModifierControl, kKeyRight, kVK_RightArrow);
+    break;
+  case TrackpadSwipe::DesktopPrevious:
+    LOG_DEBUG("trackpad swipe: previous desktop");
+    sendShortcutToClient(KeyModifierSuper | KeyModifierControl, kKeyLeft, kVK_LeftArrow);
+    break;
+  case TrackpadSwipe::Overview:
+    LOG_DEBUG("trackpad swipe: overview");
+    sendShortcutToClient(KeyModifierSuper, kKeyTab, kVK_Tab);
+    break;
+  }
+}
+
+void OSXComputer::sendShortcutToClient(KeyModifierMask modifiers, KeyID key, uint32_t virtualKey)
+{
+  releasePinchControl();
+
+  // press the missing modifiers, tap the key, then restore exactly what was held
+  const KeyModifierMask held = getActiveModifiers();
+  const KeyModifierMask mask = held | modifiers;
+  const KeyButton button = OSXKeyState::mapVirtualKeyToKeyButton(virtualKey);
+  m_keyState->handleModifierKeys(getEventTarget(), held, mask);
+  m_keyState->sendKeyEvent(getEventTarget(), true, false, key, mask, 1, button);
+  m_keyState->sendKeyEvent(getEventTarget(), false, false, key, mask, 1, button);
+  m_keyState->handleModifierKeys(getEventTarget(), mask, held);
 }
 
 void OSXComputer::displayReconfigurationCallback(
@@ -1559,6 +1627,14 @@ void OSXComputer::handlePowerChangeRequest(natural_t messageType, void *messageA
   case kIOMessageSystemHasPoweredOn:
     LOG_DEBUG("system wakeup");
     m_events->addEvent(Event(EventTypes::ComputerResume, getEventTarget()));
+    // multitouch devices stop reporting across sleep
+    {
+      std::lock_guard lock(m_trackpadGesturesMutex);
+      if (m_trackpadGestures) {
+        m_trackpadGestures->stop();
+        m_trackpadGestures->start();
+      }
+    }
     break;
 
   default:

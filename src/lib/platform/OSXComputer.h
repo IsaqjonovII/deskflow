@@ -11,6 +11,7 @@
 #include "deskflow/PlatformComputer.h"
 #include "platform/OSXClipboard.h"
 #include "platform/OSXPowerManager.h"
+#include "platform/OSXTrackpadGestures.h"
 
 #include <Carbon/Carbon.h>
 #include <IOKit/IOMessage.h>
@@ -22,6 +23,7 @@
 #include <bitset>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -124,6 +126,11 @@ private:
   // Windows precision touchpads report pinch-to-zoom to applications.
   void onMagnify(CGEventRef event);
   void releasePinchControl();
+
+  // trackpad swipes while off-computer: sent as the client's matching shortcut
+  // (Windows: Alt+Left/Right, Win+Ctrl+Left/Right, Win+Tab). event tap thread only.
+  void onTrackpadSwipe(TrackpadSwipe swipe);
+  void sendShortcutToClient(KeyModifierMask modifiers, KeyID key, uint32_t virtualKey);
 
   void constructMouseButtonEventMap();
 
@@ -329,6 +336,10 @@ private:
   CondVar<bool> *m_carbonLoopReady;
 
   OSXPowerManager m_powerManager;
+
+  // primary only, between enable() and disable(); also restarted on wake
+  std::mutex m_trackpadGesturesMutex;
+  std::unique_ptr<OSXTrackpadGestures> m_trackpadGestures;
 
   class OSXComputerImpl *m_impl;
 };

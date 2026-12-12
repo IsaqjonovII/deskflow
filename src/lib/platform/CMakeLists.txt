@@ -102,6 +102,8 @@ elseif(APPLE)
     OSXScreenSaverControl.h
     OSXScreenSaverUtil.h
     OSXScreenSaverUtil.m
+    OSXTrackpadGestures.h
+    OSXTrackpadGestures.mm
   )
 elseif(UNIX)
   set(PLATFORM_SOURCES
